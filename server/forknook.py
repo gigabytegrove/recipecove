@@ -37,6 +37,9 @@ DB_FILE = DATA_DIR / "forknook.sqlite3"
 CLAIM_FILE = DATA_DIR / ".forknook-claim"
 LOCK = threading.RLock()
 MAX_IMPORTED_RECIPES = 1000
+WEB_SESSION_SECONDS = 30 * 86400
+MOBILE_SESSION_SECONDS = 90 * 86400
+SESSION_RENEWAL_INTERVAL = 86400
 _ATTEMPTS: dict[str, list[float]] = {}
 
 
@@ -152,25 +155,39 @@ def validate_username(username: str):
         raise HTTPException(422, "Username must contain 3–48 letters, digits, dots, underscores or hyphens")
 
 
-def new_session(db, user_id: int) -> str:
+def new_session(db, user_id: int, *, mobile: bool = False) -> str:
     token = secrets.token_urlsafe(48)
+    lifetime = MOBILE_SESSION_SECONDS if mobile else WEB_SESSION_SECONDS
     db.execute("INSERT INTO sessions(token_hash,user_id,expires) VALUES (?,?,?)",
-               (hashlib.sha256(token.encode()).hexdigest(),user_id,time.time()+30*86400))
+               (hashlib.sha256(token.encode()).hexdigest(),user_id,time.time()+lifetime))
     return token
 
 
-def principal(authorization: str | None = Header(default=None)) -> dict:
+def principal(authorization: str | None = Header(default=None),
+              x_recipecove_session: str | None = Header(default=None)) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "Sign in to RecipeCove")
     token = authorization[7:]
     if not (20 <= len(token) <= 256):
         raise HTTPException(401, "Invalid session")
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    now = time.time()
     with database() as db:
-        row = db.execute("""SELECT u.id,u.username,u.display_name,u.role FROM sessions s
-                JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>? AND u.enabled=1""",
-                (hashlib.sha256(token.encode()).hexdigest(),time.time())).fetchone()
+        row = db.execute("""SELECT u.id,u.username,u.display_name,u.role,s.expires AS session_expires
+                FROM sessions s JOIN users u ON u.id=s.user_id
+                WHERE s.token_hash=? AND s.expires>? AND u.enabled=1""",
+                (token_hash,now)).fetchone()
         if not row: raise HTTPException(401, "Session expired; sign in again")
         found=dict(row)
+        expires = found.pop("session_expires")
+        # Explicit mobile opt-in also upgrades still-valid tokens from older app
+        # versions. Renew at most daily; never recreate expired/revoked tokens.
+        if (x_recipecove_session == "mobile" and
+                expires < now + MOBILE_SESSION_SECONDS - SESSION_RENEWAL_INTERVAL):
+            db.execute("""UPDATE sessions SET expires=? WHERE token_hash=? AND expires>?
+                          AND expires<? AND user_id IN (SELECT id FROM users WHERE enabled=1)""",
+                       (now+MOBILE_SESSION_SECONDS,token_hash,now,
+                        now+MOBILE_SESSION_SECONDS-SESSION_RENEWAL_INTERVAL))
         import forknook_features
         found['role']=forknook_features.effective_role(db,found)
         return found
@@ -300,7 +317,7 @@ def login(body: Credentials,request:Request):
         actual=password_hash(body.password,salt)
         if not row or not hmac.compare_digest(actual,row["digest"]):
             raise HTTPException(401,"Invalid RecipeCove username or password")
-        token=new_session(db,row["id"])
+        token=new_session(db,row["id"],mobile=request.headers.get("X-RecipeCove-Session") == "mobile")
         db.commit()
         return {"token":token,"user":_user_record(row)}
 

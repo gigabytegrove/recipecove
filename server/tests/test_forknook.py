@@ -203,3 +203,40 @@ def test_dom_regressions_for_setup_admin_navigation_spacing(client):
     assert "role.add(node('option',{value:'member'" not in js
     assert 'renderHome()' in js
     assert '.card{padding:clamp(' in css
+
+
+def test_mobile_session_renews_without_changing_web_or_reviving_revoked_tokens(client):
+    import hashlib
+    import time
+    c, web = client
+    mobile = {**web, "X-RecipeCove-Session": "mobile"}
+    digest = hashlib.sha256(web["Authorization"][7:].encode()).hexdigest()
+    now = time.time()
+    def expiry():
+        with forknook.database() as db:
+            return db.execute("SELECT expires FROM sessions WHERE token_hash=?", (digest,)).fetchone()[0]
+    original = expiry()
+    assert c.get("/api/v2/auth/me", headers=web).status_code == 200
+    assert expiry() == original
+    response = c.get("/api/v2/auth/me", headers=mobile)
+    assert response.status_code == 200
+    assert "session_expires" not in response.json()
+    renewed = expiry()
+    assert renewed >= now + forknook.MOBILE_SESSION_SECONDS
+    assert c.get("/api/v2/auth/me", headers=mobile).status_code == 200
+    assert expiry() == renewed
+    with forknook.database() as db:
+        db.execute("UPDATE sessions SET expires=? WHERE token_hash=?", (now-1,digest))
+    assert c.get("/api/v2/auth/me", headers=mobile).status_code == 401
+    assert expiry() == now-1
+    login = c.post("/api/v2/auth/login", headers={"X-RecipeCove-Session":"mobile"},
+                   json={"username":"familyadmin","password":"a long testing password 123"})
+    assert login.status_code == 200
+    token = login.json()["token"]
+    mobile = {"Authorization":"Bearer "+token,"X-RecipeCove-Session":"mobile"}
+    with forknook.database() as db:
+        row = db.execute("SELECT expires FROM sessions WHERE token_hash=?",
+                         (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+        assert row[0] >= now + forknook.MOBILE_SESSION_SECONDS
+    assert c.post("/api/v2/auth/logout",headers=mobile).status_code == 200
+    assert c.get("/api/v2/auth/me",headers=mobile).status_code == 401
