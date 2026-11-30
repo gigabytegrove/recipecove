@@ -1,4 +1,5 @@
 """Runs without network, Docker, live KitchenOwl credentials, or paid AI."""
+import json
 import os
 import sys
 import subprocess
@@ -31,7 +32,9 @@ def client():
 
 def test_health_and_web(client):
     r = client.get('/health')
-    assert r.json()['version'] == '2.4.1'
+    metadata = json.loads((Path(__file__).resolve().parents[1] / 'update_release.json').read_text(encoding='utf-8'))
+    assert r.status_code == 200
+    assert r.json()['version'] == metadata['version'] == app.VERSION
     web = client.get('/')
     assert web.status_code == 200
     assert 'RecipeCove' in web.text

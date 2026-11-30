@@ -27,7 +27,10 @@ def make_release(server: Path, version: str = '2.1.0', change_dep=False):
             files[path.relative_to(server).as_posix()] = path.read_bytes()
     for name in ('requirements.txt','Dockerfile','update_release.json'):
         files[name] = (server/name).read_bytes()
-    files['app.py'] = files['app.py'].replace(b'VERSION = "2.0.1"', b'VERSION = "'+version.encode()+b'"')
+    current = json.loads(files['update_release.json'])['version']
+    marker = f'VERSION = "{current}"'.encode()
+    assert files['app.py'].count(marker) == 1
+    files['app.py'] = files['app.py'].replace(marker, f'VERSION = "{version}"'.encode(), 1)
     files['update_release.json'] = json.dumps({'version':version}).encode()
     if change_dep:
         files['requirements.txt'] += b'\nextra-package==1.0\n'
@@ -80,7 +83,7 @@ def test_update_bundle_integrity_and_docker_compat(patches,monkeypatch):
     server,release,blob=patches
     r=updater._release()
     result=updater._verified_files(r)
-    assert result['app.py'] and b'2.4.2' in result['app.py']
+    assert b'VERSION = "2.1.0"' in result['app.py']
     desc,altered=make_release(server,change_dep=True)
     original=updater._https_get
     monkeypatch.setattr(updater,'_https_get',lambda u, n=0: (hashlib.sha256(altered).hexdigest().encode() if u.endswith('.sha256') else altered if u.endswith('.tar.gz') else original(u,n)))
