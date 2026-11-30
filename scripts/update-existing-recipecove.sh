@@ -3,7 +3,7 @@
 # Does not deploy a second stack, modify Compose files, or remove user data.
 set -Eeuo pipefail
 IMAGE='ghcr.io/gigabytegrove/recipecove:latest'
-EXPECTED="${RECIPECOVE_TARGET_VERSION:-2.3.8}"
+EXPECTED="${RECIPECOVE_TARGET_VERSION:-2.4.2}"
 [[ "$EXPECTED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERROR: Invalid RecipeCove version" >&2; exit 1; }
 PINNED_IMAGE="ghcr.io/gigabytegrove/recipecove:$EXPECTED"
 

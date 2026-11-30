@@ -23,7 +23,7 @@
 
 RecipeCove is a standalone, self-hosted family recipe manager published by Gigabyte Grove. It uses **one low-resource Docker container** for the server, responsive web application, iPad PWA, and API. There is no KitchenOwl authentication or database dependency. The previously developed recipe importer remains integrated with RecipeCove.
 
-**Web/server release: v2.4.1 security update · Docker image refresh required.** Native Android remains on its separately published v2.3.9 build. GitHub: https://github.com/gigabytegrove/recipecove
+**Web/server: v2.4.2 security update prepared · Docker image refresh required after publication.** Native Android remains on its separately published v2.3.9 build. GitHub: https://github.com/gigabytegrove/recipecove
 
 ## Features
 
