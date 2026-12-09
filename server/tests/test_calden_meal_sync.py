@@ -29,7 +29,7 @@ def client_with_keys(tmp_path):
             assert setup.status_code==200,setup.text
             admin={"Authorization":"Bearer "+setup.json()["token"]}
             recipe=client.post("/api/v2/recipes",headers=admin,json={
-                "title":"Family pasta","ingredients":[],"instructions":[]})
+                "title":"Family pasta","ingredients":[{"name":"pasta","quantity":"8","unit":"oz"}],"servings":"4","instructions":[]})
             assert recipe.status_code==201,recipe.text
             recipe_id=recipe.json()["id"]
             read=client.post("/api/v2/admin/api-keys",headers=admin,
@@ -87,3 +87,16 @@ def test_revocation_and_input_validation(client_with_keys):
     assert c.post(url,headers=key,json={k:v for k,v in good.items() if k!="request_id"}).status_code==422
     assert c.delete("/api/v2/admin/api-keys/"+str(sync["id"]),headers=admin).status_code==200
     assert c.get(url+"?start=2026-10-21&end=2026-10-31",headers=key).status_code==401
+
+
+def test_scoped_ingredient_endpoint(client_with_keys):
+    c,admin,recipe,read,sync=client_with_keys
+    url=f"/api/v2/integrations/calden/recipes/{recipe}/ingredients"
+    assert c.get(url).status_code==401
+    assert c.get(url,headers={"X-Forknook-API-Key":read["key"]}).status_code==401
+    key={"X-Forknook-API-Key":sync["key"]}
+    response=c.get(url,headers=key)
+    assert response.status_code==200,response.text
+    assert response.json()=={"recipe_id":recipe,"title":"Family pasta","servings":"4",
+        "items":[{"name":"pasta","amount":"8 oz"}]}
+    assert c.get("/api/v2/integrations/calden/recipes/999999/ingredients",headers=key).status_code==404
