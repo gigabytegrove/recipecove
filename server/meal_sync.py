@@ -125,3 +125,23 @@ def remove_meal(meal_id: int,_: int = Depends(integration_key)):
             raise HTTPException(404,"Meal no longer exists")
         db.commit()
         return {"id":meal_id,"deleted":True}
+
+
+@router.get("/recipes/{recipe_id}/ingredients")
+def recipe_ingredients(recipe_id: int, _: int = Depends(integration_key)):
+    """Expose only the recipe data required by the scoped meal integration."""
+    import json
+    with base.database() as db:
+        row = db.execute("SELECT id,title,data FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Recipe not found")
+        data = json.loads(row["data"])
+    values = data.get("ingredients", [])
+    if not isinstance(values, list) or len(values) > 200:
+        raise HTTPException(422, "Invalid recipe ingredients")
+    items = []
+    for value in values:
+        name, amount = base.shopping_ingredient(value)
+        if name:
+            items.append({"name": name[:200], "amount": amount[:150]})
+    return {"recipe_id": recipe_id, "title": row["title"], "servings": str(data.get("servings") or "")[:100], "items": items}
