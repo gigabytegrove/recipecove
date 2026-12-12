@@ -159,17 +159,25 @@ def new_session(db, user_id: int) -> str:
     return token
 
 
+def invalid_session(detail: str) -> HTTPException:
+    """Only verified authentication failures invalidate a saved client session."""
+    return HTTPException(
+        401, detail,
+        headers={"WWW-Authenticate": "Bearer", "X-RecipeCove-Session-Status": "invalid"},
+    )
+
+
 def principal(authorization: str | None = Header(default=None)) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(401, "Sign in to RecipeCove")
+        raise invalid_session("Sign in to RecipeCove")
     token = authorization[7:]
     if not (20 <= len(token) <= 256):
-        raise HTTPException(401, "Invalid session")
+        raise invalid_session("Invalid session")
     with database() as db:
         row = db.execute("""SELECT u.id,u.username,u.display_name,u.role FROM sessions s
                 JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>? AND u.enabled=1""",
                 (hashlib.sha256(token.encode()).hexdigest(),time.time())).fetchone()
-        if not row: raise HTTPException(401, "Session expired; sign in again")
+        if not row: raise invalid_session("Session expired; sign in again")
         found=dict(row)
         import forknook_features
         found['role']=forknook_features.effective_role(db,found)
