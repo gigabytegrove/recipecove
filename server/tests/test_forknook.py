@@ -203,3 +203,47 @@ def test_dom_regressions_for_setup_admin_navigation_spacing(client):
     assert "role.add(node('option',{value:'member'" not in js
     assert 'renderHome()' in js
     assert '.card{padding:clamp(' in css
+
+
+def test_persistent_refresh_rotation_and_revocation(client):
+    import time
+    c,h=client
+    first=c.post('/api/v2/auth/session/refresh',headers=h)
+    assert first.status_code==200,first.text
+    session=first.json()
+    assert 0<session['expires_in']<=900
+    access={'Authorization':'Bearer '+session['token']}
+    refresh={'Authorization':'Bearer '+session['refresh_token']}
+    assert c.get('/api/v2/auth/me',headers=access).status_code==200
+    assert c.get('/api/v2/auth/me',headers=h).status_code==401
+    with forknook.database() as db:
+        db.execute("UPDATE persistent_sessions SET access_expires=? WHERE id=?",(time.time()-1,session['session_id']))
+    expired=c.get('/api/v2/auth/me',headers=access)
+    assert expired.status_code==401
+    assert expired.headers['X-RecipeCove-Session-Status']=='refresh'
+    second=c.post('/api/v2/auth/session/refresh',headers=refresh)
+    assert second.status_code==200,second.text
+    newer=second.json()
+    assert newer['refresh_token']!=session['refresh_token']
+    assert newer['token']!=session['token']
+    retry=c.post('/api/v2/auth/session/refresh',headers=refresh)
+    assert retry.status_code==200
+    assert retry.json()['refresh_token']==newer['refresh_token']
+    with forknook.database() as db:
+        db.execute("UPDATE persistent_sessions SET previous_refresh_until=? WHERE id=?",(time.time()-1,session['session_id']))
+    assert c.post('/api/v2/auth/session/refresh',headers=refresh).status_code==401
+    assert c.get('/api/v2/auth/me',headers={'Authorization':'Bearer '+newer['token']}).status_code==401
+
+def test_browser_session_cookie_and_logout(client):
+    c,h=client
+    browser={**h,'X-RecipeCove-Browser-Session':'1','Sec-Fetch-Site':'same-origin'}
+    first=c.post('/api/v2/auth/session/refresh',headers=browser)
+    assert first.status_code==200,first.text
+    assert 'refresh_token' not in first.json()
+    assert 'httponly' in first.headers['set-cookie'].lower()
+    assert 'samesite=strict' in first.headers['set-cookie'].lower()
+    marker={'Authorization':'Bearer browser:'+first.json()['session_id'],'X-RecipeCove-Browser-Session':'1'}
+    again=c.post('/api/v2/auth/session/refresh',headers=marker)
+    assert again.status_code==200,again.text
+    assert c.post('/api/v2/auth/session/logout',headers=marker).status_code==200
+    assert c.get('/api/v2/auth/me',headers={'Authorization':'Bearer '+again.json()['token']}).status_code==401

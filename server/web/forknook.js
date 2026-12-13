@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const content=$('content');
 const model={token:localStorage.getItem('forknook-token')||sessionStorage.getItem('forknook-token')||'',user:null,page:'home',recipes:[],categories:[],folders:[],recipeLibraryFilter:{category:'',folder:'',status:''},lists:[],selected:new Set(),editing:null};
+window.recipeCoveSessionIdentity=(old,marker)=>{if(model.token===old)model.token=marker};
 const node=(tag,props={},...children)=>{let e=document.createElement(tag);for(let [k,v] of Object.entries(props)){if(k==='class')e.className=v;else if(k==='text')e.textContent=v;else if(k==='value')e.value=v;else if(k==='type')e.type=v;else if(k==='onClick')e.addEventListener('click',v);else if(k==='onChange')e.addEventListener('change',v);else if(k==='hidden')e.hidden=!!v;else e.setAttribute(k,v)}for(let child of children.flat()){if(child!==null&&child!==undefined)e.append(child instanceof Node?child:document.createTextNode(String(child)))}return e};
 function approveUnsecuredConnection(){
  if(location.protocol!=='http:')return true;

@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -30,6 +30,7 @@ import forknook_images
 import media
 import updater
 import settings_store
+import persistent_sessions
 
 router = APIRouter(prefix="/api/v2", tags=["RecipeCove"])
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
@@ -108,6 +109,7 @@ def initialize():
           id INTEGER PRIMARY KEY, source TEXT NOT NULL, attempted INTEGER NOT NULL,
           imported INTEGER NOT NULL, skipped INTEGER NOT NULL, created_at REAL NOT NULL);
         """)
+        persistent_sessions.initialize(db)
         count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if count == 0:
         if not CLAIM_FILE.exists():
@@ -174,9 +176,18 @@ def principal(authorization: str | None = Header(default=None)) -> dict:
     if not (20 <= len(token) <= 256):
         raise invalid_session("Invalid session")
     with database() as db:
-        row = db.execute("""SELECT u.id,u.username,u.display_name,u.role FROM sessions s
-                JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>? AND u.enabled=1""",
-                (hashlib.sha256(token.encode()).hexdigest(),time.time())).fetchone()
+        if token.startswith("rca."):
+            try:
+                uid=persistent_sessions.access_user(db,token)
+            except persistent_sessions.RefreshRequired:
+                raise HTTPException(401,"Access credential expired",headers={"X-RecipeCove-Session-Status":"refresh","WWW-Authenticate":"Bearer"})
+            except persistent_sessions.InvalidSession:
+                raise invalid_session("Session expired; sign in again")
+            row=db.execute("SELECT id,username,display_name,role FROM users WHERE id=? AND enabled=1",(uid,)).fetchone()
+        else:
+            row = db.execute("""SELECT u.id,u.username,u.display_name,u.role FROM sessions s
+                    JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>? AND u.enabled=1""",
+                    (hashlib.sha256(token.encode()).hexdigest(),time.time())).fetchone()
         if not row: raise invalid_session("Session expired; sign in again")
         found=dict(row)
         import forknook_features
@@ -281,7 +292,7 @@ def setup_status():
     return {"configured":configured(),"product":"RecipeCove","requires_kitchenowl":False}
 
 @router.post("/setup/complete")
-def setup(body: Setup, request: Request):
+def setup(body: Setup, request: Request, response: Response):
     throttle(request)
     validate_username(body.username);validate_password(body.password)
     if not 1 <= len(body.display_name.strip()) <= 100:raise HTTPException(422,"Invalid display name")
@@ -294,12 +305,13 @@ def setup(body: Setup, request: Request):
         row=mutate(db,"INSERT INTO users(username,display_name,salt,digest,role,created_at) VALUES (?,?,?,?,?,?)",
                    (body.username,body.display_name.strip(),salt.hex(),password_hash(body.password,salt),"admin",time.time()))
         token=new_session(db,row.lastrowid)
+        token=login_session(db,token,request,response)
         db.commit()
         CLAIM_FILE.unlink(missing_ok=True)
     return {"success":True,"token":token}
 
 @router.post("/auth/login")
-def login(body: Credentials,request:Request):
+def login(body: Credentials,request:Request,response:Response):
     throttle(request)
     # Fixed-cost digest and a bounded delay even for nonexistent users.
     with LOCK, database() as db:
@@ -309,18 +321,84 @@ def login(body: Credentials,request:Request):
         if not row or not hmac.compare_digest(actual,row["digest"]):
             raise HTTPException(401,"Invalid RecipeCove username or password")
         token=new_session(db,row["id"])
+        token=login_session(db,token,request,response)
         db.commit()
         return {"token":token,"user":_user_record(row)}
+
+def _browser_session(request:Request)->bool:
+    return request.headers.get("X-RecipeCove-Browser-Session")=="1"
+
+def _check_browser(request:Request):
+    if _browser_session(request) and request.headers.get("Sec-Fetch-Site","") not in ("","same-origin","none"):
+        raise HTTPException(403,"Cross-origin session request is not allowed")
+
+def _refresh_cookie(request:Request,response:Response,refresh:str,seconds:int):
+    secure=request.url.scheme=="https" or request.headers.get("X-Forwarded-Proto","").lower()=="https"
+    response.set_cookie("recipecove-refresh",refresh,max_age=seconds,path="/api/v2/auth/session",
+                        httponly=True,secure=secure,samesite="strict")
+
+def _refresh_credential(request:Request)->str:
+    header=request.headers.get("Authorization","")
+    if not header.startswith("Bearer "):return ""
+    raw=header[7:].strip()
+    if raw.startswith("browser:"):
+        if not _browser_session(request):return ""
+        refresh=request.cookies.get("recipecove-refresh","")
+        try:
+            if "browser:"+persistent_sessions.session_id(refresh,"rcr")!=raw:return ""
+        except persistent_sessions.InvalidSession:return ""
+        return refresh
+    return raw
+
+def login_session(db,legacy:str,request:Request,response:Response)->str:
+    if not _browser_session(request) and request.headers.get("X-RecipeCove-Session-Protocol")!="2":
+        return legacy
+    _check_browser(request)
+    row,access,refresh=persistent_sessions.issue(db,legacy)
+    response.headers["Cache-Control"]="no-store"
+    if _browser_session(request):
+        _refresh_cookie(request,response,refresh,int(row["idle_expires"]-time.time()))
+        return "browser:"+row["id"]
+    return refresh
+
+@router.post("/auth/session/refresh")
+def refresh_session(request:Request,response:Response):
+    _check_browser(request)
+    raw=_refresh_credential(request)
+    if not raw or len(raw)>4096:raise invalid_session("Session expired; sign in again")
+    try:
+        with LOCK,database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row,access,refresh=persistent_sessions.issue(db,raw)
+    except persistent_sessions.InvalidSession:
+        raise invalid_session("Session expired; sign in again")
+    response.headers["Cache-Control"]="no-store"
+    result={"token":access,"session_id":row["id"],"expires_in":int(row["access_expires"]-time.time())}
+    if _browser_session(request):
+        _refresh_cookie(request,response,refresh,int(row["idle_expires"]-time.time()))
+    else:result["refresh_token"]=refresh
+    return result
+
+@router.post("/auth/session/logout")
+def logout_persistent_session(request:Request,response:Response):
+    _check_browser(request)
+    raw=_refresh_credential(request)
+    if raw and len(raw)<=4096:
+        with LOCK,database() as db:persistent_sessions.revoke(db,raw)
+    response.delete_cookie("recipecove-refresh",path="/api/v2/auth/session")
+    response.headers["Cache-Control"]="no-store"
+    return {"success":True}
+
 
 @router.get("/auth/me")
 def me(who:dict=Depends(principal)):
     return who
 
 @router.post("/auth/logout")
-def logout(authorization:str|None=Header(default=None),who:dict=Depends(principal)):
+def logout(response:Response,authorization:str|None=Header(default=None),who:dict=Depends(principal)):
     with LOCK,database() as db:
-        db.execute("DELETE FROM sessions WHERE token_hash=?",(hashlib.sha256(authorization[7:].encode()).hexdigest(),))
-        db.commit()
+        persistent_sessions.revoke(db,authorization[7:])
+    response.delete_cookie("recipecove-refresh",path="/api/v2/auth/session")
     return {"success":True}
 
 @router.get("/admin/users")

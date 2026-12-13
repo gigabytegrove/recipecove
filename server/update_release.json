@@ -1,10 +1,10 @@
 {
-  "version": "2.4.2",
+  "version": "2.4.3",
   "channel": "stable",
-  "requires_image": true,
+  "requires_image": false,
   "release_notes": [
-    "SECURITY UPDATE — pin yt-dlp to 2026.11.23, a stable release incorporating fixes for CVE-2026-55404, CVE-2026-50574 and CVE-2026-26331.",
-    "Rebuild the Docker image to install the patched dependency; this cannot be applied through the in-app code updater.",
-    "Preserve existing accounts, recipes, images, sessions, and named volumes; no application feature changes."
+    "Persistent sessions: 15-minute access credentials, 180-day rolling inactivity, and rotating refresh credentials.",
+    "Existing valid sessions can migrate without another login. Browser refresh cookies are HttpOnly; Android storage is Keystore-backed.",
+    "Existing integration credentials, account permissions, recipes and data remain unchanged."
   ]
 }
