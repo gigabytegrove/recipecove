@@ -391,7 +391,7 @@ def forknook_pwa():
 
 @app.get("/app/{asset_name}")
 def forknook_asset(asset_name:str):
-    names={"forknook.css":"text/css","forknook.js":"text/javascript",
+    names={"forknook.css":"text/css","forknook.js":"text/javascript","persistent-session.js":"text/javascript",
            "tablet-mode.css":"text/css","tablet-mode.js":"text/javascript",
            "sw.js":"text/javascript", "manifest.json":"application/manifest+json",
            "icon-192.png":"image/png","icon-512.png":"image/png",
